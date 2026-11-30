@@ -7,7 +7,9 @@
 #
 # With a Hytale account linked in the panel (the Hytale Auth extension), the panel passes the
 # current build of the patchline instead: a presigned link to its zip, valid for hours and without
-# any account credential, plus its version and SHA-256. Then no downloader login is needed.
+# any account credential, plus its version and SHA-256. Then no downloader login is needed. When the
+# server's node has that build in its cache, the panel also passes a single-use link to the node's
+# copy, which is tried first; the copy must match the same SHA-256, or the zip comes from Hytale.
 #
 # Environment:
 #   STARTUP                    startup command from the panel; {{VAR}} is replaced with ${VAR} (required)
@@ -17,6 +19,7 @@
 #   HYTALE_DOWNLOAD_VERSION    set by the panel: the build's version
 #   HYTALE_DOWNLOAD_SHA256     set by the panel: the zip's SHA-256
 #   HYTALE_DOWNLOAD_PATCHLINE  set by the panel: the patchline it resolved
+#   HYTALE_CACHE_URL           set by the panel when the node has the build: link to its copy
 #
 # The download variables are unset once the download is done, and the server replaces this shell
 # (exec), so neither the server nor its plugins can read them. The image runs this script as PID 1
@@ -44,6 +47,20 @@ install_zip() {
     rm -f .hytale-server.zip
 }
 
+# Fetches $1 into .hytale-server.zip (more curl options after it); fails unless the zip arrived and
+# matches HYTALE_DOWNLOAD_SHA256.
+fetch_zip() {
+    if ! curl -fsSL "${@:2}" -o .hytale-server.zip "$1"; then
+        echo "[hytale] Download failed."
+    elif ! echo "${HYTALE_DOWNLOAD_SHA256}  .hytale-server.zip" | sha256sum -c --status; then
+        echo "[hytale] Download failed: checksum mismatch."
+    else
+        return 0
+    fi
+    rm -f .hytale-server.zip
+    return 1
+}
+
 if [[ -f Server/HytaleServer.jar && -n "${AUTO_UPDATE}" && "${AUTO_UPDATE}" != "1" ]]; then
     :
 elif [[ -n "${HYTALE_DOWNLOAD_URL}" && -n "${HYTALE_DOWNLOAD_VERSION}" && -n "${HYTALE_DOWNLOAD_SHA256}" \
@@ -52,16 +69,21 @@ elif [[ -n "${HYTALE_DOWNLOAD_URL}" && -n "${HYTALE_DOWNLOAD_VERSION}" && -n "${
     if [[ -f Server/HytaleServer.jar && "${HYTALE_DOWNLOAD_VERSION}" == "${installed}" ]]; then
         echo "[hytale] Server ${installed} (${PATCHLINE}) is up to date."
     else
-        echo "[hytale] Downloading server ${HYTALE_DOWNLOAD_VERSION} (${PATCHLINE}) with the Hytale account linked in the panel."
-        if ! curl -fsSL --retry 3 -o .hytale-server.zip "${HYTALE_DOWNLOAD_URL}"; then
-            echo "[hytale] Download failed."
-            rm -f .hytale-server.zip
-        elif ! echo "${HYTALE_DOWNLOAD_SHA256}  .hytale-server.zip" | sha256sum -c --status; then
-            echo "[hytale] Download failed: checksum mismatch."
-            rm -f .hytale-server.zip
-        else
-            install_zip "${HYTALE_DOWNLOAD_VERSION}"
+        fetched=
+        if [[ -n "${HYTALE_CACHE_URL}" ]]; then
+            echo "[hytale] Installing server ${HYTALE_DOWNLOAD_VERSION} (${PATCHLINE}) from this node's build cache."
+            # single-use link: no retries
+            if fetch_zip "${HYTALE_CACHE_URL}" --connect-timeout 10; then
+                fetched=1
+            else
+                echo "[hytale] The node's build cache did not deliver it; downloading from Hytale instead."
+            fi
         fi
+        if [[ -z "${fetched}" ]]; then
+            echo "[hytale] Downloading server ${HYTALE_DOWNLOAD_VERSION} (${PATCHLINE}) with the Hytale account linked in the panel."
+            fetch_zip "${HYTALE_DOWNLOAD_URL}" --retry 3 && fetched=1
+        fi
+        [[ -n "${fetched}" ]] && install_zip "${HYTALE_DOWNLOAD_VERSION}"
     fi
 else
     if [[ ! -x "${DOWNLOADER}" ]]; then
@@ -82,7 +104,7 @@ else
         rm -f .hytale-server.zip
     fi
 fi
-unset HYTALE_DOWNLOAD_URL HYTALE_DOWNLOAD_VERSION HYTALE_DOWNLOAD_SHA256 HYTALE_DOWNLOAD_PATCHLINE
+unset HYTALE_DOWNLOAD_URL HYTALE_DOWNLOAD_VERSION HYTALE_DOWNLOAD_SHA256 HYTALE_DOWNLOAD_PATCHLINE HYTALE_CACHE_URL
 
 if [[ ! -f Server/HytaleServer.jar || ! -f Assets.zip ]]; then
     echo "Server/HytaleServer.jar or Assets.zip is missing: the download did not complete. Check the log in above and restart."
