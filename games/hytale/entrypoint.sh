@@ -17,6 +17,12 @@
 #   HYTALE_DOWNLOAD_VERSION    set by the panel: the build's version
 #   HYTALE_DOWNLOAD_SHA256     set by the panel: the zip's SHA-256
 #   HYTALE_DOWNLOAD_PATCHLINE  set by the panel: the patchline it resolved
+#
+# The download variables are unset once the download is done, and the server replaces this shell
+# (exec), so neither the server nor its plugins can read them. The image runs this script as PID 1
+# (no tini), so after the exec no process is left holding the original environment. The panel's
+# HYTALE_SERVER_SESSION_TOKEN and HYTALE_SERVER_IDENTITY_TOKEN stay: HytaleServer.jar reads them
+# from its environment, so they are readable by code running in the server.
 
 cd /home/container || exit 1
 
@@ -76,6 +82,7 @@ else
         rm -f .hytale-server.zip
     fi
 fi
+unset HYTALE_DOWNLOAD_URL HYTALE_DOWNLOAD_VERSION HYTALE_DOWNLOAD_SHA256 HYTALE_DOWNLOAD_PATCHLINE
 
 if [[ ! -f Server/HytaleServer.jar || ! -f Assets.zip ]]; then
     echo "Server/HytaleServer.jar or Assets.zip is missing: the download did not complete. Check the log in above and restart."
@@ -87,4 +94,4 @@ java -version
 MODIFIED_STARTUP=$(printf '%s' "${STARTUP}" | sed -e 's/{{/${/g' -e 's/}}/}/g')
 echo ":/home/container$ ${MODIFIED_STARTUP}"
 
-eval "${MODIFIED_STARTUP}"
+eval "exec ${MODIFIED_STARTUP}"
